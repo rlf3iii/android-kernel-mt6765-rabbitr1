@@ -427,6 +427,13 @@ pvr_context_destroy(struct pvr_file *pvr_file, u32 handle)
 	/* Make sure nothing can be queued to the queues after that point. */
 	pvr_context_kill_queues(ctx);
 
+	/*
+	 * The VM holds the fences of the context's jobs, which hold the
+	 * context: drop those of the completed jobs, so that the context is
+	 * freed once its last reference goes.
+	 */
+	pvr_vm_prune_job_fences(ctx->vm_ctx);
+
 	/* Release the reference held by the handle set. */
 	pvr_context_put(ctx);
 

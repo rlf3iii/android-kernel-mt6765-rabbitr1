@@ -25,6 +25,7 @@ struct drm_pvr_ioctl_get_heap_info_args;
 
 /* Forward declaration from <drm/drm_exec.h> */
 struct drm_exec;
+struct dma_fence;
 
 /* Functions defined in pvr_vm.c */
 
@@ -43,6 +44,12 @@ int pvr_vm_unmap_obj(struct pvr_vm_context *vm_ctx,
 		     u64 device_addr, u64 size);
 int pvr_vm_unmap(struct pvr_vm_context *vm_ctx, u64 device_addr, u64 size);
 void pvr_vm_unmap_all(struct pvr_vm_context *vm_ctx);
+
+int pvr_vm_prepare_job_resv(struct pvr_vm_context *vm_ctx,
+			    struct drm_exec *exec, unsigned int num_fences);
+void pvr_vm_add_job_fence(struct pvr_vm_context *vm_ctx,
+			  struct dma_fence *fence);
+void pvr_vm_prune_job_fences(struct pvr_vm_context *vm_ctx);
 
 dma_addr_t pvr_vm_get_page_table_root_addr(struct pvr_vm_context *vm_ctx);
 struct dma_resv *pvr_vm_get_dma_resv(struct pvr_vm_context *vm_ctx);

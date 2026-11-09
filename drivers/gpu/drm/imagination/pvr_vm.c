@@ -17,6 +17,8 @@
 
 #include <linux/bug.h>
 #include <linux/container_of.h>
+#include <linux/dma-fence.h>
+#include <linux/dma-resv.h>
 #include <linux/err.h>
 #include <linux/errno.h>
 #include <linux/gfp_types.h>
@@ -877,16 +879,121 @@ pvr_vm_unmap(struct pvr_vm_context *vm_ctx, u64 device_addr, u64 size)
 	return err;
 }
 
+/*
+ * Upper bound for pvr_vm_unmap_all() to wait for jobs still using the VM: the
+ * job timeout of the queues (2 * MAX_DEADLINE_MS in pvr_queue.c), after which
+ * the scheduler's timeout handler has dealt with a hung job.
+ */
+#define PVR_VM_JOB_WAIT_TIMEOUT_MS	60000
+
+/**
+ * pvr_vm_prepare_job_resv() - Lock the VM reservation object for a job
+ * submission and reserve slots for its fences.
+ * @vm_ctx: VM context the jobs run in.
+ * @exec: drm_exec context of the submission.
+ * @num_fences: Number of job fences the submission may add to the VM.
+ *
+ * Returns: 0 on success, or a negative error code from drm_exec.
+ */
+int
+pvr_vm_prepare_job_resv(struct pvr_vm_context *vm_ctx, struct drm_exec *exec,
+			unsigned int num_fences)
+{
+	return drm_gpuvm_prepare_vm(&vm_ctx->gpuvm_mgr, exec, num_fences);
+}
+
+/**
+ * pvr_vm_add_job_fence() - Track a job's finished fence in the VM.
+ * @vm_ctx: VM context the job runs in.
+ * @fence: The job's finished fence.
+ *
+ * The fence goes into the VM reservation object with BOOKKEEP usage, which
+ * no implicit synchronisation looks at; pvr_vm_unmap_all() waits on it so
+ * that mappings are not removed under a job that is still running.
+ * pvr_vm_prepare_job_resv() must have been called in the same submission.
+ */
+void
+pvr_vm_add_job_fence(struct pvr_vm_context *vm_ctx, struct dma_fence *fence)
+{
+	dma_resv_add_fence(drm_gpuvm_resv(&vm_ctx->gpuvm_mgr), fence,
+			   DMA_RESV_USAGE_BOOKKEEP);
+}
+
+/*
+ * A job's finished fence keeps its hardware fence, and with it the job's
+ * context, alive, while the context holds a reference on the VM context.
+ * A fence left in the VM reservation object therefore keeps its context and
+ * the VM context alive until it is replaced. dma_resv_add_fence() replaces a
+ * signalled fence when the next job is added, but a destroyed context gets
+ * no more jobs: replace its fences with the signalled stub fence instead.
+ */
+static void
+pvr_vm_drop_job_fences(struct pvr_vm_context *vm_ctx, bool signaled_only)
+{
+	struct dma_resv *resv = drm_gpuvm_resv(&vm_ctx->gpuvm_mgr);
+	struct dma_fence *stub = dma_fence_get_stub();
+	struct dma_resv_iter cursor;
+	struct dma_fence *fence;
+
+	dma_resv_lock(resv, NULL);
+	dma_resv_for_each_fence(&cursor, resv, DMA_RESV_USAGE_BOOKKEEP, fence) {
+		if (fence == stub)
+			continue;
+		if (signaled_only && !dma_fence_is_signaled(fence))
+			continue;
+		dma_resv_replace_fences(resv, fence->context, stub,
+					DMA_RESV_USAGE_BOOKKEEP);
+	}
+	dma_resv_unlock(resv);
+	dma_fence_put(stub);
+}
+
+/**
+ * pvr_vm_prune_job_fences() - Stop tracking the finished jobs of a VM context.
+ * @vm_ctx: Target VM context.
+ *
+ * Called when a context is destroyed, so that the fences of its completed
+ * jobs no longer keep it alive. Fences of jobs that are still running stay,
+ * so that pvr_vm_unmap_all() still waits for them; they are dropped by the
+ * next prune or by pvr_vm_unmap_all().
+ */
+void
+pvr_vm_prune_job_fences(struct pvr_vm_context *vm_ctx)
+{
+	pvr_vm_drop_job_fences(vm_ctx, true);
+}
+
 /**
  * pvr_vm_unmap_all() - Unmap all mappings associated with a VM context.
  * @vm_ctx: Target VM context.
  *
  * This function ensures that no mappings are left dangling by unmapping them
  * all in order of ascending device-virtual address.
+ *
+ * Jobs submitted on the VM may still be running, e.g. when a file is closed
+ * mid-frame (pvr_destroy_contexts_for_file()): wait for them first, otherwise
+ * they page-fault, which the firmware reports as a guilty lockup and the GPU
+ * is reset for every context.
+ *
+ * The wait is uninterruptible on purpose: the typical caller is the release
+ * of the file of a process killed by a signal, where an interruptible wait
+ * would return at once. Running jobs normally finish within a frame; a hung
+ * one is ended by the scheduler's timeout handler, which bounds the wait.
  */
 void
 pvr_vm_unmap_all(struct pvr_vm_context *vm_ctx)
 {
+	long ret;
+
+	ret = dma_resv_wait_timeout(drm_gpuvm_resv(&vm_ctx->gpuvm_mgr),
+				    DMA_RESV_USAGE_BOOKKEEP, false,
+				    msecs_to_jiffies(PVR_VM_JOB_WAIT_TIMEOUT_MS));
+	if (!ret)
+		drm_warn(from_pvr_device(vm_ctx->pvr_dev),
+			 "Unmapping a VM with jobs still running\n");
+
+	pvr_vm_drop_job_fences(vm_ctx, false);
+
 	mutex_lock(&vm_ctx->lock);
 
 	for (;;) {

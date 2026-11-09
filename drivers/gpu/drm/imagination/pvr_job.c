@@ -15,6 +15,7 @@
 #include "pvr_stream_defs.h"
 #include "pvr_sync.h"
 #include "pvr_trace.h"
+#include "pvr_vm.h"
 
 #include <drm/drm_exec.h>
 #include <drm/drm_gem.h>
@@ -552,6 +553,14 @@ jobs_lock_all_objs(struct drm_exec *exec, struct pvr_job_data *job_data,
 		if (err)
 			return err;
 
+		/*
+		 * The VM tracks its jobs, see pvr_vm_add_job_fence(). The jobs
+		 * of a submission may share a VM, so reserve a slot for each.
+		 */
+		err = pvr_vm_prepare_job_resv(job->ctx->vm_ctx, exec, job_count);
+		if (err)
+			return err;
+
 		if (job->hwrt) {
 			err = prepare_fw_obj_resv(exec,
 						  job->hwrt->fw_obj);
@@ -581,6 +590,8 @@ prepare_job_resvs_for_each(struct drm_exec *exec, struct pvr_job_data *job_data,
 static void
 update_job_resvs(struct pvr_job *job)
 {
+	pvr_vm_add_job_fence(job->ctx->vm_ctx, &job->base.s_fence->finished);
+
 	if (job->hwrt) {
 		enum dma_resv_usage usage = job->type == DRM_PVR_JOB_TYPE_GEOMETRY ?
 					    DMA_RESV_USAGE_WRITE : DMA_RESV_USAGE_READ;
