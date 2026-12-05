@@ -90,3 +90,8 @@ endif
 
 # for cleaning
 subdir- += vdso vdso32
+
+# Tab A7 Lite bring-up: early log into the ramoops pmsg zone
+obj-y					+= gta7_memlog.o
+# Tab A7 Lite: reboot target (boot/recovery/download) for Samsung LK
+obj-y					+= gta7_reboot.o
