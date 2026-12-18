@@ -807,9 +807,23 @@
 	};
 };
 
+/*
+ * EXPERIMENT (not proposed): drive the GE8320 with the upstream powervr
+ * driver instead of MediaTek's DDK. Core clock = MFG_SEL fed by MFGPLL at
+ * 400 MHz (the lowest stock OPP, 650 mV VCORE); MFG then MFG_CORE0 powered
+ * through the power-domain list ("a", "b"), no hardware APM.
+ */
 &gpu {
-	vcore-supply = <&mt6357_vcore_reg>;
-	dvfsrc-vcore-supply = <&dvfsrc_vcore>;
+	compatible = "img,img-rogue";
+	reg = <0 0x13000000 0 0x80000>;
+	/delete-property/ reg-names;
+	/delete-property/ interrupt-names;
+	clocks = <&topckgen CLK_TOP_MFG_SEL>;
+	clock-names = "core";
+	assigned-clocks = <&topckgen CLK_TOP_MFGPLL>, <&topckgen CLK_TOP_MFG_SEL>;
+	assigned-clock-rates = <400000000>, <0>;
+	assigned-clock-parents = <0>, <&topckgen CLK_TOP_MFGPLL>;
+	power-domain-names = "a", "b";
 	status = "okay";
 };
 
