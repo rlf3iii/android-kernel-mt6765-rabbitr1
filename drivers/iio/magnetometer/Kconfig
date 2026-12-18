@@ -6,6 +6,15 @@
 
 menu "Magnetometer sensors"
 
+config AF6133E
+	tristate "Voltafield AF6133E 3-Axis Magnetometer (experimental)"
+	depends on I2C
+	select REGMAP_I2C
+	help
+	  Experimental driver for the Voltafield AF6133E I2C magnetometer.
+	  The register map is not verified; by default the driver only logs
+	  the chip registers at probe.
+
 config AF8133J
 	tristate "Voltafield AF8133J 3-Axis Magnetometer"
 	depends on I2C
